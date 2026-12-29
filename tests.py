@@ -1,0 +1,368 @@
+"""PawMatch 3.0 | AI-assisted, offline acceptance tests. No window needed."""
+from copy import deepcopy
+import model as m
+from data import create_pets
+import algorithms as a
+import controller as c
+
+
+def profile(**changes):
+    """Return a new reference profile with optional overrides."""
+    return dict(dict(home="Apartment", kids=True, has_dog=False, has_cat=False,
+                     first_time=True, activity_capacity=3, available_hours=2,
+                     preferred_social=4, species="Dog", preferred_size="Medium"), **changes)
+
+
+def rejects(function, *args):
+    """Check for the expected boundary error, not arbitrary exceptions."""
+    try:
+        function(*args)
+    except ValueError:
+        return True
+    return False
+
+
+def sample(code, name, size, activity, care, social, species="Dog"):
+    """Standalone test record, not derived from the demo gallery."""
+    return dict(id=code, name=name, species=species, size=size, age_years=2,
+                activity=activity, care_hours=care, social=social, status="Available",
+                apartment_ok=True, kids_ok=True, dogs_ok=True, cats_ok=True,
+                beginner_ok=True, bio="Fixture", portrait=(
+                    "123456", "ABCDEF", "442233", "wide", "patch", 18, "776655"))
+
+
+def fixture():
+    """Return the four independent example dogs."""
+    return [sample("D01", "Luna", "Medium", 3, 2, 4),
+            sample("D02", "Milo", "Small", 4, 2, 4),
+            sample("D03", "Berry", "Medium", 3, 1, 2),
+            dict(sample("D04", "Sunny", "Medium", 3, 2, 4), kids_ok=False)]
+
+
+def order(matches):
+    return [(item["pet"]["id"], item["components"]["total"]) for item in matches]
+
+
+def run_tests():
+    """Run independent checks; raise immediately on any mismatch."""
+    if not __debug__:
+        raise RuntimeError("Run without -O: assertions must be enabled.")
+
+    # R1 validate_profile
+    p = profile()
+    assert m.validate_profile(p) == {}
+    assert len(m.validate_profile({})) == 10
+    assert "home" in m.validate_profile(profile(home=""))
+    assert "kids" in m.validate_profile(profile(kids=0))
+    assert "has_cat" in m.validate_profile(profile(has_cat=None))
+    assert "species" in m.validate_profile(profile(species="Rabbit"))
+    assert "preferred_size" in m.validate_profile(profile(preferred_size="Tiny"))
+    for key, upper in (("activity_capacity", 5), ("available_hours", 4), ("preferred_social", 5)):
+        for bad in (0, upper + 1, True, False, 2.0, "2", None):
+            assert key in m.validate_profile(profile(**{key: bad}))
+    assert p == profile()
+
+    # R2 create_pets / validate_pets
+    pets = create_pets()
+    assert len(pets) >= 12
+    assert len({pet["id"] for pet in pets}) == len(pets)
+    assert len({pet["portrait"] for pet in pets}) == len(pets)
+    for species in ("Dog", "Cat"):
+        assert sum(pet["species"] == species for pet in pets) >= 5
+    assert m.validate_pets(pets) is None
+    assert m.validate_pets([]) is None
+    assert rejects(m.validate_pets, [pets[0], pets[0]])
+    for field, value in (("id", ""), ("species", "Fox"), ("care_hours", True),
+                         ("activity", 6), ("social", 0), ("kids_ok", 1), ("status", "Lost"),
+                         ("age_years", -1), ("bio", ""), ("portrait", ())):
+        assert rejects(m.validate_pets, [dict(pets[0], **{field: value})])
+
+    # R7 create_state
+    state = m.create_state()
+    other = m.create_state()
+    assert state["draft"] == {} and state["submitted"] is None
+    assert state["screen"] == "home"
+    for field in ("matches", "saved_ids", "compare_ids", "pets", "draft"):
+        assert state[field] is not other[field]
+    state["pets"][0]["name"] = "Changed"
+    assert other["pets"][0]["name"] == "Luna"
+    assert pets[0]["name"] == "Luna"
+
+    # R5 get_pet_by_id
+    assert m.get_pet_by_id(pets[::-1], "D01")["name"] == "Luna"
+    assert m.get_pet_by_id([], "D01") is None
+    assert m.get_pet_by_id(pets, "") is None
+
+    # R5 toggle_saved
+    assert not m.toggle_saved(other, "invalid")
+    assert m.toggle_saved(other, "D01")
+    assert other["saved_ids"] == ["D01"]
+    assert state["saved_ids"] == []
+
+    # R6 set_pet_status
+    assert not m.set_pet_status(other, "invalid", "Available")
+    assert not m.set_pet_status(other, "D01", "Lost")
+    assert other["pets"][0]["status"] == "Available"
+    assert m.set_pet_status(other, "D01", "Adopted")
+    assert other["saved_ids"] == ["D01"]
+    assert m.toggle_saved(other, "D01")
+    assert other["saved_ids"] == []
+    assert not m.toggle_saved(other, "D01")
+
+    # R2 eligibility_reasons
+    dogs = fixture()
+    luna, milo, berry, sunny = dogs
+    assert a.eligibility_reasons(p, luna) == []
+    assert a.eligibility_reasons(p, sunny) == ["Children: no"]
+    assert a.eligibility_reasons(p, dict(sunny, kids_ok=None)) == ["Children: unknown"]
+    assert a.eligibility_reasons(p, dict(luna, dogs_ok=None, cats_ok=False)) == []
+    assert a.eligibility_reasons(profile(has_dog=True, has_cat=True),
+                                 dict(luna, dogs_ok=None, cats_ok=False)) == [
+                                     "Resident dog: unknown", "Resident cat: no"]
+    assert a.eligibility_reasons(p, dict(luna, apartment_ok=None, beginner_ok=False)) == [
+        "Apartment: unknown", "First adoption: no"]
+    assert a.eligibility_reasons(p, dict(luna, status="Adopted", species="Cat")) == [
+        "Status: Adopted", "Species: Cat"]
+
+    # R3 score_components: explicit expected contributions
+    assert a.score_components(p, berry)["points"] == [40, 30, 10, 10]
+    assert a.score_components(p, luna)["points"] == [40, 30, 20, 10]
+    assert a.score_components(p, milo)["points"] == [30, 30, 20, 0]
+    assert a.score_components(profile(preferred_social=2), luna)["total"] == 90
+    for species in ("Dog", "Cat"):
+        owner = profile(species=species)
+        for level, hours, activity, care, total in (
+                (2, 1, 40, 30, 100), (3, 2, 40, 30, 100), (4, 2, 30, 30, 90),
+                (3, 3, 40, 20, 90), (5, 4, 20, 10, 60)):
+            single = sample("X", "Sol", "Medium", level, hours, 4, species)
+            assert a.eligibility_reasons(owner, single) == []
+            assert a.score_components(owner, single)["points"] == [activity, care, 20, 10]
+            assert order(a.rank_matches(owner, [single])[0]) == [("X", total)]
+        low = profile(species=species, activity_capacity=1, available_hours=1)
+        assert a.score_components(low, single)["points"] == [0, 0, 20, 10]
+        assert order(a.rank_matches(low, [single])[0]) == [("X", 30)]
+        for need, capacity, limit, maximum, index in (
+                ("activity", "activity_capacity", 5, 40, 0),
+                ("care_hours", "available_hours", 4, 30, 1)):
+            previous = [-1] * limit
+            for ability in range(1, limit + 1):
+                row = []
+                for demand in range(1, limit + 1):
+                    score = a.score_components(dict(owner, **{capacity: ability}),
+                                               dict(single, **{need: demand}))["points"][index]
+                    assert 0 <= score <= maximum
+                    assert score >= previous[demand - 1]
+                    if demand <= ability:
+                        assert score == maximum
+                    row.append(score)
+                assert row == sorted(row, reverse=True)
+                previous = row
+
+    # R2 R3 rank_matches
+    original = deepcopy(dogs)
+    expected = [("D01", 100), ("D03", 90), ("D02", 80)]
+    matches, counts = a.rank_matches(p, dogs)
+    assert order(matches) == expected
+    assert counts == {"Children: no": 1}
+    assert order(a.rank_matches(p, dogs[::-1])[0]) == expected
+    assert order(a.rank_matches(p, [dict(luna, status="On hold"), milo, berry, sunny])[0]) == [
+        ("D03", 90), ("D02", 80)]
+    assert order(a.rank_matches(profile(preferred_size="Any"), dogs)[0]) == [
+        ("D01", 100), ("D02", 90), ("D03", 90)]
+    assert a.rank_matches(p, []) == ([], {})
+    assert a.rank_matches(p, [dict(sunny, status="On hold")]) == (
+        [], {"Status: On hold": 1, "Children: no": 1})
+    assert order(a.rank_matches(p, dogs + [dict(luna, id="D05")])[0]) == [
+        ("D01", 100), ("D05", 100), ("D03", 90)]
+    assert dogs == original and p == profile()
+    assert rejects(a.rank_matches, p, [luna, luna])
+    for key, maximum in (("activity_capacity", 5), ("available_hours", 4), ("preferred_social", 5)):
+        for value in (0, maximum + 1, True):
+            assert rejects(a.rank_matches, dict(p, **{key: value}), [])
+        missing = p.copy()
+        del missing[key]
+        assert rejects(a.rank_matches, missing, dogs)
+
+    # R3 explain_match
+    def evidence(owner, pet):
+        return a.explain_match(owner, pet, a.score_components(owner, pet))
+
+    assert evidence(p, luna)["question"].endswith("?")
+    assert evidence(p, luna)["warnings"] == []
+    assert "within your 2 h/day" in evidence(p, berry)["facts"][1]
+    busy = dict(luna, activity=5, care_hours=3)
+    assert evidence(p, busy)["warnings"] == [
+        "Activity gap: 2 levels (-20).", "Care gap: 1 h/day (-10)."]
+    assert "both" in evidence(p, busy)["question"]
+    assert "Resident dog: unknown" in evidence(p, dict(luna, dogs_ok=None))["fit"]
+    for hours, score, n in ((2, 90, 1), (3, 100, 0), (4, 100, 0)):
+        owner = profile(available_hours=hours)
+        pet = dict(luna, care_hours=3)
+        assert a.score_components(owner, pet)["total"] == score
+        assert len(evidence(owner, pet)["warnings"]) == n
+
+    # R4 build_comparison
+    rows = a.build_comparison(p, matches[0], matches[2])
+    assert rows == [
+        ["Activity", "3/5", "3/5", "4/5"], ["Care per day", "2 h", "2 h", "2 h"],
+        ["Sociability", "4/5", "4/5", "4/5"], ["Size", "Medium", "Medium", "Small"],
+        ["Apartment", "Required", "Yes", "Yes"], ["Children", "Required", "Yes", "Yes"],
+        ["Resident dog", "Not required", "Yes", "Yes"],
+        ["Resident cat", "Not required", "Yes", "Yes"],
+        ["First adoption", "Required", "Yes", "Yes"],
+        ["Activity points", "40", "40", "30"], ["Care points", "30", "30", "30"],
+        ["Sociability points", "20", "20", "20"], ["Size points", "10", "10", "0"],
+        ["Total points", "100", "100", "80"]]
+    assert rejects(a.build_comparison, p, matches[0], matches[0])
+    assert a.build_comparison(p, matches[2], matches[1])[1] == ["Care per day", "2 h", "2 h", "1 h"]
+    assert dogs == original
+
+    # R1 advance / edit_answers / go_back
+    s = m.create_state()
+    c.edit_answers(s)
+    assert s["screen"] == "quiz" and s["step"] == 0
+    s["draft"] = {"kids": False}
+    assert set(c.advance(s)) == {"home", "has_cat", "has_dog", "first_time"}
+    assert s["draft"] == {"kids": False} and s["step"] == 0
+    s["draft"] = p.copy()
+    assert c.advance(s) == {} and s["step"] == 1
+    assert c.advance(s) == {} and s["step"] == 2
+    c.go_back(s)
+    assert s["step"] == 1 and s["draft"] == p
+    c.edit_answers(s)
+    assert s["step"] == 0 and s["draft"] == p
+    c.go_back(s)
+    assert s["screen"] == "home"
+    c.go_back(s)
+    assert s["screen"] == "home" and s["draft"] == p
+
+    # R1 R7 submit_profile
+    assert c.submit_profile(s, p) == {}
+    assert order(s["matches"]) == expected
+    assert s["submitted"] is not p and s["draft"] is not s["submitted"]
+    c.edit_answers(s)
+    assert s["submitted"] == p
+    assert "kids" in c.submit_profile(s, profile(kids=None))
+    assert s["draft"]["kids"] is None and s["submitted"] == p
+    assert order(s["matches"]) == expected
+    c.go_back(s)
+    assert s["screen"] == "results"
+
+    # R4 R5 navigate / save_or_remove
+    assert not c.navigate(s, "details", "unknown")
+    assert not c.navigate(s, "details", "D04")
+    assert not c.navigate(s, "nonsense")
+    assert c.navigate(s, "details", "D03")
+    assert c.save_or_remove(s, "D03") == "" and s["saved_ids"] == ["D03"]
+    assert c.save_or_remove(s, "D03") == "" and s["saved_ids"] == []
+    assert c.save_or_remove(s, "missing") != ""
+    c.go_back(s)
+    assert s["screen"] == "results"
+
+    # R4 toggle_compare / open_comparison
+    assert c.open_comparison(s) != ""
+    assert c.toggle_compare(s, "D04") != ""
+    assert c.toggle_compare(s, "D01") == ""
+    assert c.open_comparison(s) != ""
+    assert c.toggle_compare(s, "D01") == "" and s["compare_ids"] == []
+    c.toggle_compare(s, "D01")
+    c.toggle_compare(s, "D02")
+    assert "Remove" in c.toggle_compare(s, "D03")
+    assert s["compare_ids"] == ["D01", "D02"]
+    assert c.open_comparison(s) == "" and s["screen"] == "comparison"
+    s["compare_ids"] = ["D01", "D01"]
+    assert c.open_comparison(s) != ""
+
+    # R6 search_pets
+    before = deepcopy(s)
+    assert c.search_pets(s, "  LuNa ") == [s["pets"][0]]
+    assert c.search_pets(s, " d02 ")[0]["name"] == "Milo"
+    assert c.search_pets(s, " ") == s["pets"]
+    assert c.search_pets(s, "zzzz") == []
+    assert s == before
+
+    # R6 change_status / refresh_matches
+    assert c.change_status(s, "D01", "On hold", False) == "" and s == before
+    assert c.change_status(s, "D01", "Lost", True) and s == before
+    assert c.change_status(s, "missing", "Adopted", True) and s == before
+    s["compare_ids"] = ["D01", "D02"]
+    assert c.change_status(s, "D01", "Adopted", True) == ""
+    assert s["screen"] == "results" and s["compare_ids"] == ["D02"]
+    assert order(s["matches"]) == [("D03", 90), ("D02", 80)]
+    c.navigate(s, "details", "D02")
+    c.change_status(s, "D02", "On hold", True)
+    assert s["detail_id"] is None and s["screen"] == "results"
+    assert s["compare_ids"] == [] and order(s["matches"]) == [("D03", 90)]
+    c.change_status(s, "D03", "On hold", True)
+    assert s["matches"] == []
+    fresh = m.create_state()
+    c.refresh_matches(fresh)
+    assert fresh == m.create_state()
+
+    # R7 reset_demo
+    before = deepcopy(s)
+    assert c.reset_demo(s, False) == "" and s == before
+    assert c.reset_demo(s, True) == "" and s == fresh
+    old_pets = s["pets"]
+    assert c.reset_demo(s, True) == "" and s == fresh and s["pets"] is not old_pets
+
+    # R1 review_answers / R4 match_for
+    assert c.review_answers(p) == (
+        "Apartment  |  Children: Yes  |  Dog: No  |  Cat: No  |  First time: Yes\n"
+        "Activity: 3/5  |  Care: 2 h/day  |  Social: 4/5  |  Dog  |  Medium")
+    assert c.review_answers({}).count("?") == 10
+    assert "First time: No" in c.review_answers(profile(first_time=False))
+    assert c.match_for(s, "D01") is None
+    c.submit_profile(s, p)
+    assert c.match_for(s, "D01")["components"]["total"] == 100
+    assert c.match_for(s, "D04") is None
+
+    # R8 Full acceptance sequence with real demo data and a stale draft
+    demo = m.create_state()
+    untouched = deepcopy(demo)
+    assert c.submit_profile(demo, profile()) == {}
+    assert order(demo["matches"]) == [("D01", 100), ("D03", 90), ("D02", 80)]
+    assert c.save_or_remove(demo, "D01") == ""
+    assert c.toggle_compare(demo, "D01") == ""
+    assert c.toggle_compare(demo, "D02") == ""
+    assert c.open_comparison(demo) == ""
+    assert demo["compare_ids"] == ["D01", "D02"]
+    assert c.navigate(demo, "shelter")
+    demo["draft"]["species"] = "Cat"
+    assert c.change_status(demo, "D01", "On hold", True) == ""
+    assert order(demo["matches"]) == [("D03", 90), ("D02", 80)]
+    assert demo["compare_ids"] == ["D02"]
+    assert demo["saved_ids"] == ["D01"]
+    assert m.get_pet_by_id(demo["pets"], "D01")["status"] == "On hold"
+    assert c.navigate(demo, "saved")
+    assert c.navigate(demo, "details", "D01")
+    assert c.match_for(demo, "D01") is None
+    assert c.toggle_compare(demo, "D01") != ""
+    assert c.change_status(demo, "D01", "Available", True) == ""
+    assert order(demo["matches"]) == expected
+    assert c.submit_profile(demo, profile(preferred_size="Any")) == {}
+    assert order(demo["matches"]) == [("D01", 100), ("D02", 90), ("D03", 90)]
+    snapshot = deepcopy(demo)
+    c.reset_demo(demo, False)
+    assert demo == snapshot
+    previous_lists = [demo[key] for key in ("pets", "matches", "saved_ids", "compare_ids")]
+    c.reset_demo(demo, True)
+    assert demo == untouched
+    for key, old in zip(("pets", "matches", "saved_ids", "compare_ids"), previous_lists):
+        assert demo[key] is not old
+
+    # R2 R8 Missing irrelevant compatibility and empty-state recovery
+    unrecorded = luna.copy()
+    del unrecorded["dogs_ok"]
+    assert order(a.rank_matches(p, [unrecorded])[0]) == [("D01", 100)]
+    assert a.rank_matches(profile(has_dog=True), [unrecorded]) == ([], {"Resident dog: unknown": 1})
+    assert c.submit_profile(demo, profile(species="Cat", has_dog=True, has_cat=True)) == {}
+    assert demo["matches"] == []
+    assert c.submit_profile(demo, profile(species="Either", has_dog=True, has_cat=True)) == {}
+    assert order(demo["matches"]) == expected
+    print("R8: Luna 100, Berry 90, Milo 80 -> hold -> restore -> Any -> reset; empty recovery OK")
+    print("All PawMatch checks passed.")
+
+
+if __name__ == "__main__":
+    run_tests()
