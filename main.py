@@ -1,4 +1,4 @@
-"""PawMatch 4 | Authors: __________ / __________ | AI-assisted study prototype.
+"""PawMatch 4.1 | Authors: __________ / __________ | AI-assisted study prototype.
 Python 3.10+ in a terminal or Colab: python -m pip install -r requirements.txt
 Local: python tests.py, then python main.py. See README.md for the inline launcher.
 """
@@ -13,6 +13,7 @@ def main():
     menu = ("Find / edit matches", "Last results", "Saved", "Shelter Demo", "Reset Demo", "Exit")
     print("PawMatch | Who fits your everyday?")
     print("Fictional profiles. Points are not a prediction or an adoption decision.")
+    print("Adoption is simulated for this session only.")
     try:
         while True:
             if state["screen"] == "quiz":

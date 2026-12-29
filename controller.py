@@ -1,4 +1,4 @@
-"""AI-assisted actions shared by the desktop view and offline tests."""
+"""AI-assisted PawMatch actions shared by the menus and offline tests."""
 import algorithms as ranking
 import model
 
@@ -143,6 +143,48 @@ def change_status(state, pet_id, status, confirmed):
         return "Select a known animal and status."
     refresh_matches(state)
     return ""
+
+
+def pet_label(pet, with_id=False):
+    """Format the recorded name and species; add the ID for unambiguous choices."""
+    name = f"{pet['name']} ({pet['species']})"
+    if with_id:
+        name += f" [{pet['id']}]"
+    return name
+
+
+def adoption_problem(state, pet):
+    """Return why this record cannot be adopted, or an empty string. Never mutate."""
+    if pet is None:
+        return "Unknown pet ID."
+    profile = state["submitted"]
+    if model.validate_profile(profile):
+        return "Complete the questionnaire before adopting a pet in this demo."
+    reasons = ranking.eligibility_reasons(profile, pet)
+    if reasons:
+        return "Cannot adopt in this demo: " + "; ".join(reasons)
+    return ""
+
+
+def adopt_pet(state, pet_id, confirmed):
+    """Return (success, message) for a session-only adoption by stable ID.
+
+    Only literal True can change the record. Recheck the current status and
+    submitted profile, including for bookmarks outside the shortlist. Cancel,
+    unknown IDs and failed requirements leave state untouched. Success marks
+    this pet Adopted and refreshes matches and comparisons once, keeping saves.
+    """
+    if confirmed is not True:
+        return False, "Adoption cancelled."
+    pet = model.get_pet_by_id(state["pets"], pet_id)
+    problem = adoption_problem(state, pet)
+    if problem:
+        return False, problem
+    error = change_status(state, pet_id, "Adopted", True)
+    if error:
+        return False, error
+    return True, (f"Demo only: {pet_label(pet, with_id=True)} marked Adopted for this session. "
+                  "No application was sent. This is not a legal adoption.")
 
 
 def reset_demo(state, confirmed):

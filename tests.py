@@ -1,4 +1,4 @@
-"""PawMatch 4 | AI-assisted, offline acceptance tests. No window needed."""
+"""PawMatch 4.1 | AI-assisted, offline acceptance tests. No window needed."""
 from contextlib import redirect_stdout
 from copy import deepcopy
 from io import StringIO
@@ -408,19 +408,24 @@ def run_tests():
     assert "Children: Yes  |  Dog: No  |  Cat: No" in text
     assert "Review" in text and "Search cancelled" in text and not charts
     text, charts = session(search + ["3", "2", "B", "2", "B", "6"])
-    assert text.count("1. D01 Luna - 100/100 points") == 2
+    luna_line = "1. D01 Luna (Dog) | 3 years | Medium | Available | 100/100 points"
+    assert text.count(luna_line) == 2
     assert len(charts) == 2
 
     # R2 R3 R4 results / show_results / show_evidence / details / draw_chart inputs.
     text, charts = session(search + ["1", "3", "B", "B", "6"])
-    assert "2. D03 Berry - 90/100 points" in text
-    assert "3. D02 Milo - 80/100 points" in text and "Sunny" not in text
+    assert "2. D03 Berry (Dog) | 7 years | Medium | Available | 90/100 points" in text
+    assert "3. D02 Milo (Dog) | 2 years | Small | Available | 80/100 points" in text and "Sunny" not in text
+    assert "Carries a soft toy on every walk and likes company while she naps." in text
+    assert "Open a profile\n1. Luna (Dog) [D01]" in text
     assert "Activity gap: 1 level (-10)." in text and "Ask:" in text
     assert "Needs 1 h/day, within your 2 h/day." in text
     assert "Activity: 30/40" in text and "Size: 0/10" in text
     assert "Care: 30/30" in text and "Sociability: 20/20" in text
     assert len(charts) == 2
-    assert charts[0].args[1:] == (["Luna", "Berry", "Milo"], [100, 90, 80], [100, 100, 100])
+    dog_labels = ["Luna (Dog) [D01]", "Berry (Dog) [D03]", "Milo (Dog) [D02]"]
+    assert charts[0].args[1:] == (dog_labels, [100, 90, 80], [100, 100, 100])
+    assert charts[1].args[0] == "Milo (Dog) [D02] | Score breakdown"
     assert charts[1].args[1:] == (a.FEATURES, [30, 30, 20, 0], a.MAX_POINTS)
     empty = ["1", "1", "1", "1", "1", "1", "3", "2", "4", "2", "2", "1"]
     text, charts = session(empty + ["B", "6"])
@@ -428,13 +433,13 @@ def run_tests():
     assert "Resident dog: unknown" in text and "overlap" in text
     assert not charts
     text, charts = session(empty + ["3"] + answers + ["1", "B", "6"])
-    assert len(charts) == 1 and "D01 Luna" in text
+    assert len(charts) == 1 and "D01 Luna (Dog)" in text
 
     # R4 compare: invalid number, duplicate, valid pair and cancellation.
     text, charts = session(search + ["2", "9", "1", "1", "3", "B", "6"])
     assert "Choose a number" in text
     assert "Choose a different match" in text
-    assert "Feature You / max Luna Milo" in " ".join(text.split())
+    assert "Feature You / max Luna (Dog) [D01] Milo (Dog) [D02]" in " ".join(text.split())
     assert "Total points 100 100 80" in " ".join(text.split())
     assert "Total points" not in session(search + ["2", "1", "B", "B", "6"])[0]
 
@@ -443,30 +448,190 @@ def run_tests():
     hold = ["4", " luna ", "1", "2"]
     text, charts = session(search + save + hold + ["2", "2", "B", "6"])
     assert "Status unchanged" in text
-    assert charts[-1].args[1] == ["Luna", "Berry", "Milo"]
+    assert charts[-1].args[1] == dog_labels
     text, charts = session(search + save + hold + ["1", "3", "1", "1", "6"])
-    assert "D01 Luna - On hold" in text
+    assert "D01 Luna (Dog) - On hold" in text
     assert "Bookmark only" in text and "Removed from Saved" in text
     assert "No saved pets" in text and len(charts) == 2
-    assert "D01 Luna - Available" in text and "Children: Yes" in text
+    assert "D01 Luna (Dog) - Available" in text and "Children: Yes" in text
     assert "soft toy" in text and "Care: 2 h/day" in text
     text, charts = session(search + save + hold + ["1", "2", "2", "B", "B",
                            "4", "D01", "1", "1", "1", "5", "2", "3", "B",
                            "5", "1", "3", "2", "6"])
-    assert "D01 Luna - Available" in text
-    assert charts[2].args[1] == ["Berry", "Milo"]
+    assert "D01 Luna (Dog) - Available" in text
+    assert charts[2].args[1] == ["Berry (Dog) [D03]", "Milo (Dog) [D02]"]
     assert "Reset cancelled" in text and "Demo reset" in text
-    assert "D01 Luna - Available | Current match" in text
+    assert "D01 Luna (Dog) - Available | Current match" in text
     assert "Choose a number" not in text and "Input ended" not in text
     assert "No saved pets" in text and "No previous search" in text
     assert "No records found" in session(["4", "nobody", "6"])[0]
     assert "No saved pets" in session(["3", "6"])[0]
     text, charts = session(search + ["B"] + hold + ["1", "4", "D02", "1", "3", "1",
                             "2", "2", "B", "6"])
-    assert charts[-1].args[1:] == (["Berry"], [90], [100])
+    assert charts[-1].args[1:] == (["Berry (Dog) [D03]"], [90], [100])
     assert "Two current matches are needed" in text
-    assert "D02 Milo - Adopted" in text
+    assert "D02 Milo (Dog) - Adopted" in text
     assert "Input ended" not in text
+
+    # R3 R4 pet_label: species is a fact, not a guess from the ID or the name.
+    assert view.pet_label(luna) == "Luna (Dog)"
+    assert view.pet_label(dict(luna, species="Cat")) == "Luna (Cat)"
+    assert view.pet_label(dict(luna, id="X"), with_id=True) == "Luna (Dog) [X]"
+    state = m.create_state()
+    state["pets"] = fixture()
+    long_name = "Two animals with the same very long name"
+    state["pets"][0].update(name=long_name, age_years=0.5)
+    state["pets"][2]["name"] = long_name
+    c.submit_profile(state, p)
+    output = StringIO()
+    with redirect_stdout(output), patch("view.draw_chart") as chart:
+        view.show_results(state)
+        with patch("builtins.input", side_effect=["1", "2"]):
+            view.compare(state)
+    assert "0.5 years | Medium | Available" in output.getvalue()
+    assert chart.call_args.args[1][:2] == [long_name + " (Dog) [D01]", long_name + " (Dog) [D03]"]
+    assert f"{long_name} (Dog) [D01] {long_name} (Dog) [D03]" in output.getvalue()
+    cats = ["1"] + home + ["3", "2", "4", "2", "2", "1"]
+    either = ["1"] + home + ["3", "2", "4", "3", "2", "1"]
+    text, charts = session(either + ["2", "1", "3", "B", "6"])
+    assert "3. C01 Nori (Cat) | 4 years | Medium | Available | 85/100 points" in text
+    assert charts[0].args[1] == ["Luna (Dog) [D01]", "Berry (Dog) [D03]", "Nori (Cat) [C01]"]
+    assert "Feature You / max Luna (Dog) [D01] Nori (Cat) [C01]" in " ".join(text.split())
+    assert text.count("3. Nori (Cat) [C01]") == 2
+
+    # R2 R6 adoption_problem / adopt_pet: each rejection must preserve all state.
+    state = m.create_state()
+    original_state = deepcopy(state)
+    assert "questionnaire" in c.adoption_problem(state, state["pets"][0])
+    assert c.adopt_pet(state, "D01", True)[0] is False
+    assert state == original_state
+    c.submit_profile(state, p)
+    assert c.adoption_problem(state, state["pets"][0]) == ""
+    assert "Children: no" in c.adoption_problem(state, state["pets"][3])
+    for key, reason in (("bad", "Unknown"), ("D04", "Children: no"), ("C01", "Species: Cat"),
+                        ("D06", "On hold"), ("C06", "Adopted")):
+        before = deepcopy(state)
+        ok, message = c.adopt_pet(state, key, True)
+        assert ok is False and reason in message
+        assert state == before
+    for answer in (False, None, 1, "yes"):
+        before = deepcopy(state)
+        assert c.adopt_pet(state, "D01", answer)[0] is False
+        assert state == before
+    assert c.adoption_problem(state, state["pets"][1]) == ""
+    c.change_status(state, "D02", "On hold", True)
+    before = deepcopy(state)
+    assert c.adopt_pet(state, "D02", True)[0] is False
+    assert state == before
+    c.change_status(state, "D02", "Available", True)
+
+    # R4-R7 Success refreshes once, prunes the comparison, and preserves saved IDs.
+    c.save_or_remove(state, "D01")
+    c.toggle_compare(state, "D01")
+    c.toggle_compare(state, "D02")
+    assert c.open_comparison(state) == ""
+    expected_pets = deepcopy(state["pets"])
+    expected_pets[0]["status"] = "Adopted"
+    with patch("controller.refresh_matches", wraps=c.refresh_matches) as refresh:
+        ok, message = c.adopt_pet(state, "D01", True)
+    assert ok is True and "Luna (Dog) [D01]" in message and "Demo only" in message
+    assert refresh.call_count == 1
+    assert state["pets"] == expected_pets and state["submitted"] == p and state["draft"] == p
+    assert order(state["matches"]) == [("D03", 90), ("D02", 80)]
+    assert state["exclusion_counts"]["Status: Adopted"] == 2
+    assert state["saved_ids"] == ["D01"] and state["compare_ids"] == ["D02"]
+    assert state["screen"] == "results" and c.search_pets(state, "D01")[0]["status"] == "Adopted"
+    before = deepcopy(state)
+    assert c.adopt_pet(state, "D01", True)[0] is False
+    assert state == before
+    c.reset_demo(state, False)
+    assert state == before
+    c.reset_demo(state, True)
+    assert state == original_state
+    assert m.create_state() == original_state
+
+    # R6 confirm_adoption: invalid input never confirms; both forms of cancel are no-ops.
+    c.submit_profile(state, p)
+    before = deepcopy(state)
+    for commands in (["B"], ["2"], ["0", "", "yes", "3", "2"]):
+        output = StringIO()
+        with patch("builtins.input", side_effect=commands), redirect_stdout(output):
+            assert view.confirm_adoption(state, "D01") is False
+        assert state == before
+        assert "Adopt Luna (Dog) [D01] in this demo?" in output.getvalue()
+        assert "No application" in output.getvalue()
+    assert output.getvalue().count("Choose a number") == 4
+    output = StringIO()
+    with patch("builtins.input", side_effect=[]), redirect_stdout(output):
+        assert not view.confirm_adoption(state, "D04")
+        assert not view.confirm_adoption(state, "D06")
+        assert not view.confirm_adoption(state, "bad")
+        assert not view.confirm_adoption(m.create_state(), "D01")
+    assert "Children: no" in output.getvalue() and "questionnaire" in output.getvalue()
+    assert "Confirm adoption" not in output.getvalue() and state == before
+
+    # R8 Results -> details -> save -> compare -> direct adoption -> new number 1.
+    text, charts = session(search + ["1", "1", "1", "B", "2", "1", "3", "4", "1", "1",
+                                    "1", "1", "B", "B", "3", "1", "B", "B",
+                                    "4", "D01", "1", "B", "6"])
+    assert "1. Details / Save / Adopt" in text and "4. Adopt a pet" in text
+    assert "Adopt Luna (Dog) [D01] in this demo?" in text
+    assert "Demo only: Luna (Dog) [D01] marked Adopted for this session." in text
+    assert "1. D03 Berry (Dog) | 7 years" in text
+    assert "Open a profile\n1. Berry (Dog) [D03]\n2. Milo (Dog) [D02]" in text
+    assert [call.args[0] for call in charts] == [
+        "Your shortlist", "Luna (Dog) [D01] | Score breakdown",
+        "Your shortlist", "Berry (Dog) [D03] | Score breakdown"]
+    assert charts[2].args[1] == dog_labels[1:]
+    assert "D01 Luna (Dog) - Adopted | Bookmark only" in text
+    assert "Inspect a pet\n1. D01 Luna (Dog) - Adopted" in text
+    assert "Change Luna (Dog) [D01]" not in text
+    assert "2. Adopt" not in text.split("D01 Luna (Dog) - Adopted | Bookmark only")[-1]
+    assert text.endswith("Goodbye!\n") and "Input ended" not in text
+
+    # R3 R5 R6 Saved -> cat details -> adoption, including a one-hour soft gap.
+    text, charts = session(cats + save + ["3", "1", "2", "1", "B", "4", "C01", "1", "1", "2", "6"])
+    assert charts[0].args[1] == ["Nori (Cat) [C01]", "Fig (Cat) [C02]"]
+    assert charts[1].args[0] == "Nori (Cat) [C01] | Score breakdown"
+    assert "C01 Nori (Cat) - Available | Current match" in text
+    assert "Adopt Nori (Cat) [C01] in this demo?" in text
+    assert "Warning: Care gap: 1 h/day (-10)." in text
+    assert "Demo only: Nori (Cat) [C01] marked Adopted for this session." in text
+    assert charts[-1].args[1] == ["Fig (Cat) [C02]"] and len(charts) == 4
+    assert "Saved\n1. C01 Nori (Cat) - Adopted | Bookmark only" in text
+    assert "Change Nori (Cat) [C01] to Available?" in text
+    assert "Input ended" not in text and "Choose a number" not in text
+
+    # R2 R5 R6 A saved animal outside the shortlist needs fresh checks and scores.
+    state = m.create_state()
+    c.submit_profile(state, profile(species="Cat"))
+    c.save_or_remove(state, "C01")
+    c.submit_profile(state, profile(species="Either", activity_capacity=1, available_hours=1))
+    assert c.match_for(state, "C01") is None
+    c.navigate(state, "saved")
+    output = StringIO()
+    with patch("builtins.input", side_effect=["2", "1"]), patch("view.draw_chart"), redirect_stdout(output):
+        view.details(state, "C01")
+    assert "65/100 points" in output.getvalue() and "85/100 points" not in output.getvalue()
+    assert "Activity gap: 1 level" in output.getvalue() and "Care gap: 2 h/day" in output.getvalue()
+    assert state["screen"] == "saved" and c.search_pets(state, "C01")[0]["status"] == "Adopted"
+    text, charts = session(cats + save + search + ["B", "3", "1", "2", "B", "B", "6"])
+    assert "Species: Cat" in text.split("Bookmark only. Not a current recommendation.")[-1]
+    assert "Confirm adoption" not in text and "Input ended" not in text
+
+    # R8 Replacement by the fourth pet; last adoption leaves no stale chart.
+    text, charts = session(either + ["4", "1", "1", "1", "3", "B", "B", "6"])
+    assert charts[1].args[1] == ["Berry (Dog) [D03]", "Nori (Cat) [C01]", "Fig (Cat) [C02]"]
+    assert charts[2].args[0] == "Fig (Cat) [C02] | Score breakdown"
+    text, charts = session(search + ["1", "3", "2", "1", "4", "1", "1", "4", "1", "1",
+                                    "3"] + cats[1:] + ["B", "3", "6"])
+    assert "Demo only: Milo (Dog) [D02] marked Adopted" in text
+    assert text.count("Demo only:") == 3 and "No matches." in text
+    assert [call.args[1] for call in charts] == [
+        dog_labels, a.FEATURES, dog_labels[:2], [dog_labels[1]], ["Nori (Cat) [C01]", "Fig (Cat) [C02]"]]
+    assert "No saved pets" in text and "Input ended" not in text
+    assert "Choose a number" not in text and text.endswith("Goodbye!\n")
+    print("4.1: identity, confirmation, adoption, refreshed choices and Saved OK")
     print("Menus: validation, review, evidence, charts, comparison, shelter and reset OK")
     print("R8: Luna 100, Berry 90, Milo 80 -> hold -> restore -> Any -> reset; empty recovery OK")
     print("All PawMatch checks passed.")

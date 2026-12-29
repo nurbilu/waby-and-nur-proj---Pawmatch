@@ -1,9 +1,10 @@
-"""PawMatch 4 | AI-assisted text menus and two static chart summaries."""
+"""PawMatch 4.1 | AI-assisted text menus and two static chart summaries."""
 from textwrap import fill
 
 import algorithms
 import controller
 import model
+from controller import pet_label
 from data import STATUSES
 
 QUESTIONS = {
@@ -134,7 +135,7 @@ def draw_chart(title, labels, points, limits):
             ink = "white" if inside and y == positions[0] else plum
             plt.text(x, y, f"{score}/{limit}", color=ink, weight="bold",
                      ha="right" if inside else "left", va="center", fontsize=11)
-        plt.title("PawMatch  /  " + title, loc="left", color=plum, weight="bold", pad=16)
+        plt.title(fill("PawMatch  /  " + title, 48), loc="left", color=plum, weight="bold", pad=16)
         plt.xlabel("Points", color=plum)
         plt.tight_layout(pad=1.5)
         print("If a plot window opens, close it to return to the menu.")
@@ -153,9 +154,12 @@ def show_results(state):
     for rank, item in enumerate(state["matches"], 1):
         pet = item["pet"]
         score = item["components"]["total"]
-        print(f"\n{rank}. {pet['id']} {pet['name']} - {score}/100 points")
+        years = "year" if pet["age_years"] == 1 else "years"
+        print(f"\n{rank}. {pet['id']} {pet_label(pet)} | {pet['age_years']} {years} | "
+              f"{pet['size']} | {pet['status']} | {score}/100 points")
+        print("  " + pet["bio"])
         show_evidence(state, item)
-        names.append(pet["name"])
+        names.append(pet_label(pet, with_id=True))
         scores.append(score)
     if not names:
         print("No matches. Review your species preference or check availability later.")
@@ -171,35 +175,79 @@ def show_results(state):
 def results(state):
     """Offer actions on the displayed list; invalid selections do not redraw it."""
     show_results(state)
-    names = [item["pet"]["name"] for item in state["matches"]]
     while state["screen"] == "results":
-        action = choose("Results", ("Details / save", "Compare two", "Edit answers"), "Home")
+        options = ["Details / Save / Adopt", "Compare two", "Edit answers"]
+        if state["matches"]:
+            options.append("Adopt a pet")
+        action = choose("Results", options, "Home")
         if action is None:
             controller.go_back(state)
         elif action == 3:
             controller.edit_answers(state)
         elif action == 2:
             compare(state)
-        elif names:
-            choice = choose("Open a profile", names)
+        elif state["matches"]:
+            # After an adoption, both the labels and their IDs must use the new ranking.
+            pets = [item["pet"] for item in state["matches"]]
+            names = [pet_label(pet, with_id=True) for pet in pets]
+            title = "Open a profile" if action == 1 else "Adopt a pet"
+            choice = choose(title, names)
             if choice is not None:
-                details(state, state["matches"][choice - 1]["pet"]["id"])
+                pet_id = pets[choice - 1]["id"]
+                if action == 1:
+                    details(state, pet_id)
+                else:
+                    confirm_adoption(state, pet_id)
         else:
             print("No profiles to open. Choose Edit answers.")
 
 
 def show_pet(pet):
     """Print a record without assuming compatibility from missing facts."""
-    print(f"\n{pet['id']} {pet['name']} - {pet['status']}")
-    print(f"{pet['species']} | {pet['age_years']} years | {pet['size']}")
+    print(f"\n{pet['id']} {pet_label(pet)} - {pet['status']}")
+    years = "year" if pet["age_years"] == 1 else "years"
+    print(f"{pet['age_years']} {years} | {pet['size']}")
     print(pet["bio"])
     print(f"Activity: {pet['activity']}/5 | Care: {pet['care_hours']} h/day | Social: {pet['social']}/5")
     for name, _, _, field in algorithms.RULES:
         print(name + ": " + algorithms.compatibility(pet.get(field)))
 
 
+def confirm_adoption(state, pet_id):
+    """Preview one pet and return True only after a confirmed demo status change."""
+    pet = model.get_pet_by_id(state["pets"], pet_id)
+    problem = controller.adoption_problem(state, pet)
+    if problem:
+        print(problem)
+        return False
+
+    # Details already printed the full record and any current score.
+    in_details = state["detail_id"] == pet_id
+    if not in_details:
+        show_pet(pet)
+    item = controller.match_for(state, pet_id)
+    if item is None:
+        scores = algorithms.score_components(state["submitted"], pet)
+        item = {"pet": pet, "components": scores}
+        print(f"Outside the shortlist. Current profile score: {scores['total']}/100 points")
+        show_evidence(state, item)
+    elif not in_details:
+        print(f"Current match: {item['components']['total']}/100 points")
+        show_evidence(state, item)
+
+    print("Demo only. This marks the pet Adopted for this session.")
+    print("No application is sent and no legal adoption takes place.")
+    answer = choose(f"Adopt {pet_label(pet, with_id=True)} in this demo?",
+                    ("Confirm adoption", "Cancel"))
+    success, message = controller.adopt_pet(state, pet_id, answer == 1)
+    print(message)
+    if success:
+        show_results(state)
+    return success
+
+
 def details(state, pet_id):
-    """Show one current or bookmarked profile and allow saving or removal."""
+    """Show a profile, toggle its bookmark or preview a simulated adoption."""
     if not controller.navigate(state, "details", pet_id):
         print("Profile not available.")
         return
@@ -213,15 +261,20 @@ def details(state, pet_id):
         show_evidence(state, item)
         for feature, points, limit in zip(algorithms.FEATURES, scores["points"], algorithms.MAX_POINTS):
             print(f"{feature}: {points}/{limit}")
-        draw_chart(pet["name"] + " | Score breakdown", algorithms.FEATURES,
+        draw_chart(pet_label(pet, with_id=True) + " | Score breakdown", algorithms.FEATURES,
                    scores["points"], algorithms.MAX_POINTS)
     else:
         print("Bookmark only. Not a current recommendation.")
     while state["screen"] == "details":
         saved_now = pet_id in state["saved_ids"]
-        action = "Remove from Saved" if saved_now else "Save"
-        if choose("Bookmark", [action]) is None:
+        options = ["Remove from Saved" if saved_now else "Save"]
+        if pet["status"] == "Available":
+            options.append("Adopt this pet")
+        action = choose("Profile actions", options)
+        if action is None:
             controller.go_back(state)
+        elif action == 2:
+            confirm_adoption(state, pet_id)
         else:
             error = controller.save_or_remove(state, pet_id)
             if error:
@@ -236,7 +289,7 @@ def compare(state):
     if len(pets) < 2:
         print("Two current matches are needed for comparison.")
         return
-    names = [pet["name"] for pet in pets]
+    names = [pet_label(pet, with_id=True) for pet in pets]
     first = choose("First match", names)
     if first is None:
         return
@@ -255,11 +308,12 @@ def compare(state):
         return
     left, right = [controller.match_for(state, key) for key in state["compare_ids"]]
     rows = algorithms.build_comparison(state["submitted"], left, right)
-    header = ["Feature", "You / max", left["pet"]["name"], right["pet"]["name"]]
+    header = ["Feature", "You / max", names[first - 1], names[second - 1]]
+    left_width = max(15, len(header[2]))
     for feature, owner, a, b in [header] + rows:
-        print(f"{feature:<21} {owner:<15} {a:<15} {b}")
+        print(f"{feature:<21} {owner:<15} {a:<{left_width}} {b}")
     for item in (left, right):
-        print(item["pet"]["name"])
+        print(pet_label(item["pet"], with_id=True))
         show_evidence(state, item)
     controller.go_back(state)
 
@@ -271,7 +325,7 @@ def saved(state):
         for key in state["saved_ids"]:
             pet = model.get_pet_by_id(state["pets"], key)
             note = "Current match" if controller.match_for(state, key) else "Bookmark only"
-            entries.append(f"{key} {pet['name']} - {pet['status']} | {note}")
+            entries.append(f"{key} {pet_label(pet)} - {pet['status']} | {note}")
         choice = choose("Saved", entries, "Home")
         if choice is None:
             break
@@ -290,25 +344,26 @@ def shelter(state):
     if not pets:
         print("No records found.")
         return
-    entries = [f"{pet['id']} {pet['name']} - {pet['status']}" for pet in pets]
+    entries = [f"{pet['id']} {pet_label(pet)} - {pet['status']}" for pet in pets]
     choice = choose("Inspect a pet", entries, "Home")
     if choice is None:
         return
     pet = pets[choice - 1]
     show_pet(pet)
-    status = choose("New status", STATUSES, "Cancel")
+    name = pet_label(pet, with_id=True)
+    status = choose(f"New status for {name}", STATUSES, "Cancel")
     if status is None:
         return
     target = STATUSES[status - 1]
-    confirm = choose(f"Change {pet['name']} to {target}?", ("Confirm", "Cancel"))
+    confirm = choose(f"Change {name} to {target}?", ("Confirm", "Cancel"))
     error = controller.change_status(state, pet["id"], target, confirm == 1)
     if error or confirm != 1:
         print(error or "Status unchanged.")
         return
-    print(f"{pet['id']} {pet['name']} - {pet['status']}")
+    print(f"{pet['id']} {pet_label(pet)} - {pet['status']}")
     if state["submitted"] is not None:
         print("Updated recommendations:")
         if not state["matches"]:
             print("No matches.")
         for item in state["matches"]:
-            print(item["pet"]["name"], item["components"]["total"], "points")
+            print(pet_label(item["pet"], with_id=True), item["components"]["total"], "points")
