@@ -1,5 +1,10 @@
-"""PawMatch 3.0 | AI-assisted, offline acceptance tests. No window needed."""
+"""PawMatch 4 | AI-assisted, offline acceptance tests. No window needed."""
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
+from unittest.mock import patch
+import main
+import view
 import model as m
 from data import create_pets
 import algorithms as a
@@ -41,6 +46,16 @@ def fixture():
 
 def order(matches):
     return [(item["pet"]["id"], item["components"]["total"]) for item in matches]
+
+
+def session(commands):
+    """Return text and chart requests for scripted input, including early EOF."""
+    output = StringIO()
+    # A notebook can implement input() without reading sys.stdin.
+    with patch("builtins.input", side_effect=commands + [EOFError]), redirect_stdout(output):
+        with patch("view.draw_chart") as chart:
+            main.main()
+    return output.getvalue(), chart.call_args_list
 
 
 def run_tests():
@@ -360,6 +375,99 @@ def run_tests():
     assert demo["matches"] == []
     assert c.submit_profile(demo, profile(species="Either", has_dog=True, has_cat=True)) == {}
     assert order(demo["matches"]) == expected
+
+    # R1 number / label / choose: check bounds BEFORE indexing CHOICES.
+    assert view.number("0", 3) is None
+    assert view.number(" 2 ", 3) == 2
+    assert view.number("12", 12) == 12
+    assert view.number("9" * 10000, 3) is None
+    for bad in ("", " ", "x", "-1", "4", "1.5", "²", "+1", "01"):
+        assert view.number(bad, 3) is None
+    assert view.label(True) == "Yes"
+    assert view.label(False) == "No"
+    assert view.label(1) == "1"
+    assert view.label("Medium") == "Medium"
+    with patch("builtins.input", side_effect=["0", "", "-1", "2", "B", "1"]), redirect_stdout(StringIO()):
+        assert view.choose("Children?", (True, False)) == 2
+        assert view.choose("Home", ("House",)) is None
+        assert view.choose("Home", ("House",)) == 1
+
+    # R1 R7 main / questionnaire: no search, cancel, back, review, edit and EOF.
+    text, charts = session(["2", "1", "B", "6"])
+    assert "No previous search" in text
+    assert "Search cancelled" in text and not charts
+    assert "Goodbye" in text
+    assert "Input ended" in session([])[0]
+    assert "Input ended" in session(["1", "1"])[0]
+    assert "Input ended" in session(["1", KeyboardInterrupt])[0]
+    home = ["1", "1", "2", "2", "1"]
+    answers = home + ["3", "2", "4", "1", "2"]
+    search = ["1"] + answers + ["1"]
+    text, charts = session(["1", "x", "0"] + home + ["B"] + answers + ["3", "6"])
+    assert text.count("Choose a number") == 2
+    assert "Children: Yes  |  Dog: No  |  Cat: No" in text
+    assert "Review" in text and "Search cancelled" in text and not charts
+    text, charts = session(search + ["3", "2", "B", "2", "B", "6"])
+    assert text.count("1. D01 Luna - 100/100 points") == 2
+    assert len(charts) == 2
+
+    # R2 R3 R4 results / show_results / show_evidence / details / draw_chart inputs.
+    text, charts = session(search + ["1", "3", "B", "B", "6"])
+    assert "2. D03 Berry - 90/100 points" in text
+    assert "3. D02 Milo - 80/100 points" in text and "Sunny" not in text
+    assert "Activity gap: 1 level (-10)." in text and "Ask:" in text
+    assert "Needs 1 h/day, within your 2 h/day." in text
+    assert "Activity: 30/40" in text and "Size: 0/10" in text
+    assert "Care: 30/30" in text and "Sociability: 20/20" in text
+    assert len(charts) == 2
+    assert charts[0].args[1:] == (["Luna", "Berry", "Milo"], [100, 90, 80], [100, 100, 100])
+    assert charts[1].args[1:] == (a.FEATURES, [30, 30, 20, 0], a.MAX_POINTS)
+    empty = ["1", "1", "1", "1", "1", "1", "3", "2", "4", "2", "2", "1"]
+    text, charts = session(empty + ["B", "6"])
+    assert "No matches" in text and "Edit answers" in text
+    assert "Resident dog: unknown" in text and "overlap" in text
+    assert not charts
+    text, charts = session(empty + ["3"] + answers + ["1", "B", "6"])
+    assert len(charts) == 1 and "D01 Luna" in text
+
+    # R4 compare: invalid number, duplicate, valid pair and cancellation.
+    text, charts = session(search + ["2", "9", "1", "1", "3", "B", "6"])
+    assert "Choose a number" in text
+    assert "Choose a different match" in text
+    assert "Feature You / max Luna Milo" in " ".join(text.split())
+    assert "Total points 100 100 80" in " ".join(text.split())
+    assert "Total points" not in session(search + ["2", "1", "B", "B", "6"])[0]
+
+    # R5 R6 R7 saved / show_pet / shelter / confirmed changes and reset.
+    save = ["1", "1", "1", "B", "B"]
+    hold = ["4", " luna ", "1", "2"]
+    text, charts = session(search + save + hold + ["2", "2", "B", "6"])
+    assert "Status unchanged" in text
+    assert charts[-1].args[1] == ["Luna", "Berry", "Milo"]
+    text, charts = session(search + save + hold + ["1", "3", "1", "1", "6"])
+    assert "D01 Luna - On hold" in text
+    assert "Bookmark only" in text and "Removed from Saved" in text
+    assert "No saved pets" in text and len(charts) == 2
+    assert "D01 Luna - Available" in text and "Children: Yes" in text
+    assert "soft toy" in text and "Care: 2 h/day" in text
+    text, charts = session(search + save + hold + ["1", "2", "2", "B", "B",
+                           "4", "D01", "1", "1", "1", "5", "2", "3", "B",
+                           "5", "1", "3", "2", "6"])
+    assert "D01 Luna - Available" in text
+    assert charts[2].args[1] == ["Berry", "Milo"]
+    assert "Reset cancelled" in text and "Demo reset" in text
+    assert "D01 Luna - Available | Current match" in text
+    assert "Choose a number" not in text and "Input ended" not in text
+    assert "No saved pets" in text and "No previous search" in text
+    assert "No records found" in session(["4", "nobody", "6"])[0]
+    assert "No saved pets" in session(["3", "6"])[0]
+    text, charts = session(search + ["B"] + hold + ["1", "4", "D02", "1", "3", "1",
+                            "2", "2", "B", "6"])
+    assert charts[-1].args[1:] == (["Berry"], [90], [100])
+    assert "Two current matches are needed" in text
+    assert "D02 Milo - Adopted" in text
+    assert "Input ended" not in text
+    print("Menus: validation, review, evidence, charts, comparison, shelter and reset OK")
     print("R8: Luna 100, Berry 90, Milo 80 -> hold -> restore -> Any -> reset; empty recovery OK")
     print("All PawMatch checks passed.")
 
